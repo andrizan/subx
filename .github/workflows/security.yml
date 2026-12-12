@@ -1,13 +1,16 @@
 name: Security
 
-# Trivy filesystem scan: known vulnerabilities in Cargo.lock, leaked secrets
-# and misconfigurations. Runs on every push/PR and weekly, so newly published
-# CVEs surface without waiting for a code change. Fails on HIGH/CRITICAL that
-# have a fix available.
+# Trivy filesystem scan: known vulnerabilities in Cargo.lock and leaked
+# secrets. Runs on every push to main, on PRs that change Cargo.lock, and
+# weekly, so newly published CVEs surface without waiting for a code change.
+# Fails on HIGH/CRITICAL that have a fix available. (No misconfig scanner: the
+# repo has no Dockerfile, Terraform, Kubernetes or Helm files to check.)
 on:
   push:
     branches: [main]
   pull_request:
+    paths:
+      - Cargo.lock
   schedule:
     - cron: "17 3 * * 1" # Mondays 03:17 UTC
   workflow_dispatch:
@@ -17,19 +20,22 @@ permissions:
 
 concurrency:
   group: security-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   trivy:
-    name: Trivy (vuln, secret, misconfig)
+    name: Trivy (vuln, secret)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scan-ref: .
-          scanners: vuln,secret,misconfig
+          scanners: vuln,secret
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"

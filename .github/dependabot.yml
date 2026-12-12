@@ -7,6 +7,10 @@ updates:
       interval: weekly
     commit-message:
       prefix: "ci"
+    groups:
+      actions:
+        patterns:
+          - "*"
   - package-ecosystem: cargo
     directory: /
     schedule:
@@ -14,3 +18,8 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "build"
+    groups:
+      cargo-minor-and-patch:
+        update-types:
+          - minor
+          - patch

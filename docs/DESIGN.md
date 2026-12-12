@@ -350,19 +350,23 @@ runner (`cargo build --release --target <t>`, `musl-tools` from apt on Linux),
 no cross toolchains.
 
 `ci.yml` (every push and PR; `permissions: contents: read`; concurrency cancels
-superseded runs):
+superseded PR runs, runs on `main` always finish; every job has a
+`timeout-minutes`; `Swatinem/rust-cache` restores everywhere but saves only on
+`main`, so PR runs do not evict its caches):
 
 - `check` (ubuntu): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, with `Swatinem/rust-cache`.
 - `msrv` (ubuntu): `cargo check` on the toolchain named by `rust-version`.
 - `deny` (ubuntu): `EmbarkStudios/cargo-deny-action` — advisories, licenses, duplicate crates; justified by the download code in `tools.rs`.
 - `actionlint`: lints the workflows themselves.
 - `build` (matrix over all tiers): release build per target, uploaded as a 7-day artifact so every PR yields testable binaries.
-- `e2e` (ubuntu + windows): installs ffmpeg (apt / choco), runs `cargo test -- --ignored`.
+- `e2e` (ubuntu + windows): installs ffmpeg (apt / choco), runs `cargo test -- --ignored` with `GITHUB_TOKEN` set, which the release lookup test sends so it is not refused (HTTP 403) by the unauthenticated per-IP API limit of shared runners.
 
-`security.yml` (push, PR, weekly cron): `aquasecurity/trivy-action` filesystem
-scan — Cargo.lock vulnerabilities, secrets, misconfigurations — failing on
-fixable HIGH/CRITICAL findings; the weekly run catches CVEs published between
-code changes. `make trivy` runs the same scan locally.
+`security.yml` (pushes to `main`, PRs that change `Cargo.lock`, weekly cron):
+`aquasecurity/trivy-action` filesystem scan — Cargo.lock vulnerabilities and
+secrets (no misconfiguration scan: the repo has no Dockerfile, Terraform,
+Kubernetes or Helm files) — failing on fixable HIGH/CRITICAL findings; the
+weekly run catches CVEs published between code changes. `make trivy` runs the
+same scan locally.
 
 `pages.yml` (pushes to `main` that touch `docs/`, or manual): builds `docs/`
 with `actions/jekyll-build-pages` and deploys it to GitHub Pages
@@ -370,22 +374,26 @@ with `actions/jekyll-build-pages` and deploys it to GitHub Pages
 **GitHub Actions**; the branch-based builder only ever ran once, so the manual
 silently stopped updating after the first publish.
 
-`release.yml` (tags `v*`; `permissions: contents: write`):
+`release.yml` (tags `v*`; `permissions: contents: read`, `contents: write` on the publishing job only):
 
 1. Guard: the tag must equal `Cargo.toml` `version`, otherwise fail before building.
 2. Build matrix identical to `ci.yml` (shared through a reusable `workflow_call` job so the two files cannot drift).
 3. Package per target: `subx-<version>-<target>.zip` on Windows, `.tar.xz` elsewhere, containing the binary, `README.md`, `LICENSE`, `subx.toml`, `subx.local.toml.example`.
 4. `SHA256SUMS` over every archive; changelog from `cliff.toml` via `orhun/git-cliff-action` (replaces the current `docker run`).
-5. `softprops/action-gh-release` with `fail_on_unmatched_files: true`.
+5. `softprops/action-gh-release` with `fail_on_unmatched_files: true`; a tag with a `-` (`v1.4.0-rc.1`) is published as a pre-release, so it never becomes the latest release that `subx self-update` installs (it can still be installed with `--to`).
 6. `aur` (stable tags only — a `-` in the tag is invalid in `pkgver`): in an `archlinux:base-devel` container, render `pkg/aur/PKGBUILD` (`subx-bin`, repackaging the two Linux musl archives) with the tag's version and the published `SHA256SUMS`, build it with `makepkg` and smoke-test the binary, generate `.SRCINFO`, then push both to `ssh://aur@aur.archlinux.org/subx-bin.git`. Needs the repo secret `AUR_SSH_PRIVATE_KEY` (a key registered on the maintainer's AUR account); the AUR host key is pinned in the workflow. A failure here leaves the GitHub Release intact and can be re-run on its own.
 
 Actions are pinned to full commit SHAs with the version in a comment, refreshed
-by Dependabot (`github-actions` and `cargo` ecosystems, weekly). Versions
-current on 2026-10-20: `actions/checkout` v7.0.1, `actions/upload-artifact`
-v7.0.2, `actions/download-artifact` v8.0.2, `dtolnay/rust-toolchain` v1,
-`Swatinem/rust-cache` v2.9.2, `softprops/action-gh-release` v3.0.3,
-`orhun/git-cliff-action` v4.9.1, `EmbarkStudios/cargo-deny-action` v2.1.1,
-`aquasecurity/trivy-action` v0.36.0, `rhysd/actionlint` v1.7.12. `[profile.release]` gets `lto = "fat"`,
+by Dependabot (`github-actions` and `cargo` ecosystems, weekly; all action
+updates come as one grouped PR, cargo minor and patch updates as another).
+Versions current on 2026-12-12: `actions/checkout` v7.0.1,
+`actions/upload-artifact` v7.0.2, `actions/download-artifact` v8.0.2,
+`Swatinem/rust-cache` v2.9.3, `softprops/action-gh-release` v3.0.5,
+`orhun/git-cliff-action` v4.9.1, `EmbarkStudios/cargo-deny-action` v2.1.5,
+`aquasecurity/trivy-action` v0.36.0, `rhysd/actionlint` v1.7.12.
+`dtolnay/rust-toolchain` publishes no versioned releases: it is pinned to a
+`master` commit (2026-12-10) that Dependabot cannot refresh, and every use names
+the toolchain through its `toolchain:` input; bump that SHA by hand. `[profile.release]` gets `lto = "fat"`,
 `codegen-units = 1`, `panic = "abort"` next to the existing `strip = true`.
 
 ## Performance budget

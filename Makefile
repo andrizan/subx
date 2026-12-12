@@ -16,7 +16,7 @@ help:
 	@echo "  make fmt-check      - fail if unformatted"
 	@echo "  make check | ci     - fmt-check + lint + test"
 	@echo "  make deny           - cargo-deny: advisories, licenses, bans (needs cargo-deny)"
-	@echo "  make trivy          - trivy fs scan: vulns, secrets, misconfig (needs trivy)"
+	@echo "  make trivy          - trivy fs scan: vulns, secrets (needs trivy)"
 	@echo "  make actionlint     - lint .github/workflows (needs actionlint)"
 	@echo "  make install        - cargo install the binary"
 	@echo "  make clean          - drop build artifacts"
@@ -51,7 +51,7 @@ deny:
 	$(CARGO) deny check
 
 trivy:
-	trivy fs --scanners vuln,secret,misconfig --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --skip-dirs target --skip-files subx.local.toml .
+	trivy fs --scanners vuln,secret --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --skip-dirs target --skip-files subx.local.toml .
 
 actionlint:
 	actionlint -color .github/workflows/*.yml

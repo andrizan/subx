@@ -10,7 +10,7 @@ on:
       - "v*"
 
 permissions:
-  contents: write # create the GitHub Release
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -19,8 +19,11 @@ jobs:
   guard:
     name: Tag matches Cargo.toml
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: |
           crate="$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')"
           tag="${GITHUB_REF_NAME#v}"
@@ -40,11 +43,15 @@ jobs:
     name: Publish release
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # create the GitHub Release
     steps:
       - name: Checkout (full history for git-cliff)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Download binaries
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -84,12 +91,16 @@ jobs:
         env:
           OUTPUT: RELEASE_NOTES.md
 
+      # A "-" tag (v1.4.0-rc.1) is a pre-release: GitHub never makes it the
+      # latest release, so `subx self-update` (releases/latest) skips it unless
+      # asked for with --to, and the aur job below skips it too.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           body_path: RELEASE_NOTES.md
           files: dist/*
           fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
 
   aur:
     name: Publish to AUR (subx-bin)
@@ -97,6 +108,7 @@ jobs:
     # makepkg rejects a "-" in pkgver, so pre-release tags (v1.4.0-rc.1) stay off the AUR.
     if: ${{ !contains(github.ref_name, '-') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container: archlinux:base-devel
     permissions:
       contents: read
@@ -111,6 +123,8 @@ jobs:
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Render PKGBUILD from the published release
         run: |

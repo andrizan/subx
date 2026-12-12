@@ -501,11 +501,23 @@ mod tests {
 
     /// Real GitHub lookup: the latest release has this platform's archive and
     /// SHA256SUMS. Needs network — run explicitly: `cargo test -- --ignored`.
+    /// Uses `GITHUB_TOKEN` when set: unauthenticated API calls share a 60/hour
+    /// limit per IP, which CI runners regularly exhaust (HTTP 403).
     #[tokio::test]
     #[ignore = "network"]
     async fn e2e_latest_release_has_this_platform() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        if let Ok(token) = std::env::var("GITHUB_TOKEN")
+            && !token.trim().is_empty()
+        {
+            let mut value: reqwest::header::HeaderValue =
+                format!("Bearer {}", token.trim()).parse().unwrap();
+            value.set_sensitive(true);
+            headers.insert(reqwest::header::AUTHORIZATION, value);
+        }
         let api = reqwest::Client::builder()
             .user_agent("subx-test")
+            .default_headers(headers)
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap();
