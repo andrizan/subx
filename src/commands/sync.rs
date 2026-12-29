@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::Args;
 
+use crate::common::config::AppConfig;
 use crate::common::episode::EpisodeId;
+use crate::common::lang::normalize_language;
 use crate::common::tools::{self, Tool};
-use crate::media::{mkv, speech};
+use crate::media::{mkv, probe, speech};
 use crate::subs::sync::{self, Alignment, Onsets};
 use crate::subs::{batch, shift, supported_exts};
 
@@ -38,9 +40,15 @@ pub struct SyncArgs {
     #[arg(long, conflicts_with = "output")]
     pub in_place: bool,
 
-    /// Audio stream to listen to (0 = first).
-    #[arg(long, default_value_t = 0)]
-    pub audio_track: u32,
+    /// Audio stream to listen to (0 = first). Default: the first one in
+    /// `--audio-lang`, else the first.
+    #[arg(long)]
+    pub audio_track: Option<u32>,
+
+    /// Language of the audio to listen to, so a dub that comes first is not
+    /// taken for the original. Default: `[encode] audio_lang` (jpn).
+    #[arg(long)]
+    pub audio_lang: Option<String>,
 
     /// Only this subtitle track (0 = first) of a video INPUT; default: every
     /// text track.
@@ -150,12 +158,50 @@ fn quality_text(a: &Alignment) -> String {
     )
 }
 
-fn reference_text(path: &Path, audio_track: u32) -> String {
+/// The first of the audio streams (given by language) that is in `wanted`.
+fn track_in_language(languages: &[String], wanted: &str) -> Option<usize> {
+    let wanted = normalize_language(wanted);
+    languages
+        .iter()
+        .position(|l| normalize_language(l) == wanted)
+}
+
+/// The audio stream of `media` to listen to, and its language.
+async fn pick_audio(media: &Path, args: &SyncArgs) -> Result<(u32, String)> {
+    let (_, ffprobe) = tools::ffmpeg_pair()?;
+    let languages: Vec<String> = probe::probe_streams(&ffprobe, media)
+        .await?
+        .iter()
+        .filter(|s| s.codec_type.as_deref() == Some("audio"))
+        .map(|s| s.language_raw().to_string())
+        .collect();
+    let track = args.audio_track.unwrap_or_else(|| {
+        let wanted = args.audio_lang.as_deref().unwrap_or_default();
+        let hit = track_in_language(&languages, wanted);
+        if hit.is_none() && languages.len() > 1 {
+            tracing::warn!(
+                "No '{wanted}' audio track in {}, listening to the first of {}.",
+                media.display(),
+                languages.len()
+            );
+        }
+        hit.unwrap_or(0) as u32
+    });
+    let language = languages.get(track as usize).cloned().unwrap_or_default();
+    Ok((track, language))
+}
+
+async fn reference_text(path: &Path, args: &SyncArgs) -> Result<String> {
     if is_subtitle(path) {
-        "subtitle cues".to_string()
-    } else {
-        format!("speech in audio track {audio_track}")
+        return Ok("subtitle cues".to_string());
     }
+    let (track, language) = pick_audio(path, args).await?;
+    let language = if language.is_empty() {
+        "language not set"
+    } else {
+        &language
+    };
+    Ok(format!("speech in audio track {track}, {language}"))
 }
 
 fn max_shift_ms(args: &SyncArgs) -> i64 {
@@ -163,13 +209,14 @@ fn max_shift_ms(args: &SyncArgs) -> i64 {
 }
 
 /// The reference signal: cue starts of a subtitle, else speech onsets in the audio.
-async fn reference_onsets(path: &Path, audio_track: u32) -> Result<Onsets> {
+async fn reference_onsets(path: &Path, args: &SyncArgs) -> Result<Onsets> {
     if is_subtitle(path) {
         let file = batch::load_any(path)?;
         return Ok(Onsets::from_starts(&sync::cue_starts(&file.events)));
     }
     let ffmpeg = tools::require_one(Tool::Ffmpeg)?;
-    Ok(Onsets::from_strength(
+    let (audio_track, _) = pick_audio(path, args).await?;
+    Ok(Onsets::from_speech(
         speech::detect(&ffmpeg, path, audio_track).await?,
     ))
 }
@@ -189,7 +236,7 @@ async fn sync_one(input: &Path, dest: &Path, reference: &Path, args: &SyncArgs) 
     // Fully loaded before writing, so in-place runs (dest == input) are safe.
     let mut file = batch::load_any(input)?;
     let starts = sync::cue_starts(&file.events);
-    let reference = reference_onsets(reference, args.audio_track)
+    let reference = reference_onsets(reference, args)
         .await
         .with_context(|| format!("cannot read the reference {}", reference.display()))?;
 
@@ -253,7 +300,9 @@ fn collect_videos(dir: &Path, recursive: bool) -> Vec<(PathBuf, Option<PathBuf>)
         .collect()
 }
 
-pub async fn run(args: SyncArgs) -> Result<()> {
+pub async fn run(mut args: SyncArgs, cfg: &AppConfig) -> Result<()> {
+    args.audio_lang
+        .get_or_insert_with(|| cfg.encode.audio_lang.clone());
     if !(args.max_shift > 0.0 && args.max_shift <= 3600.0) {
         bail!("--max-shift must be between 0 and 3600 seconds.");
     }
@@ -308,7 +357,7 @@ async fn run_file(args: &SyncArgs) -> Result<()> {
     println!(
         "Reference   : {} ({})",
         reference.display(),
-        reference_text(reference, args.audio_track)
+        reference_text(reference, args).await?
     );
     println!("Offset      : {}", offset_text(out.alignment.shift_ms));
     println!("Confidence  : {}", quality_text(&out.alignment));
@@ -532,7 +581,7 @@ async fn sync_video(
 
     // The audio is decoded once and every track is measured against it.
     let reference_path = args.reference.as_deref().unwrap_or(video);
-    let reference = reference_onsets(reference_path, args.audio_track)
+    let reference = reference_onsets(reference_path, args)
         .await
         .with_context(|| format!("cannot read the reference {}", reference_path.display()))?;
     let scratch = Scratch::new()?;
@@ -630,7 +679,7 @@ async fn run_videos(args: &SyncArgs, videos: Vec<(PathBuf, Option<PathBuf>)>) ->
             println!(
                 "Reference   : {} ({})",
                 reference.display(),
-                reference_text(reference, args.audio_track)
+                reference_text(reference, args).await?
             );
         }
         match sync_video(video, &dest, args, &bins).await {
@@ -702,7 +751,8 @@ mod tests {
             reference: None,
             output: None,
             in_place: false,
-            audio_track: 0,
+            audio_track: None,
+            audio_lang: None,
             sub_track: None,
             max_shift: 120.0,
             min_confidence: 0.2,
@@ -710,6 +760,16 @@ mod tests {
             recursive: false,
             ext: ".srt,.ass,.ssa,.vtt".to_string(),
         }
+    }
+
+    #[test]
+    fn listens_to_the_wanted_language_not_the_first_track() {
+        let langs = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(track_in_language(&langs(&["eng", "jpn"]), "jpn"), Some(1));
+        assert_eq!(track_in_language(&langs(&["jpn", "eng"]), "jpn"), Some(0));
+        assert_eq!(track_in_language(&langs(&["eng", "ja"]), "jpn"), Some(1));
+        assert_eq!(track_in_language(&langs(&["eng", ""]), "jpn"), None);
+        assert_eq!(track_in_language(&[], "jpn"), None);
     }
 
     #[test]
@@ -917,8 +977,10 @@ mod tests {
         let wav = dir.path().join("a.wav");
         std::fs::write(&wav, speech::wav_bytes(rate as u32, &samples)).unwrap();
         let (early, right) = (dir.path().join("early.srt"), dir.path().join("right.srt"));
-        std::fs::write(&early, srt(&spans, 2500)).unwrap();
-        std::fs::write(&right, srt(&spans, 0)).unwrap();
+        // A well-timed line comes up a little before it is spoken.
+        let lead = sync::LEAD_IN_MS;
+        std::fs::write(&early, srt(&spans, 2500 + lead)).unwrap();
+        std::fs::write(&right, srt(&spans, lead)).unwrap();
 
         let video = dir.path().join("Ep01.mkv");
         let made = std::process::Command::new(&ffmpeg)
@@ -928,7 +990,11 @@ mod tests {
             .arg(&early)
             .arg("-i")
             .arg(&right)
-            .args(["-map", "0:a", "-map", "1:s", "-map", "2:s"])
+            // A dub comes first, as in many releases; it says something else.
+            .args(["-f", "lavfi", "-i", "sine=d=480"])
+            .args(["-map", "3:a", "-map", "0:a", "-map", "1:s", "-map", "2:s"])
+            .args(["-metadata:s:a:0", "language=eng"])
+            .args(["-metadata:s:a:1", "language=jpn"])
             .args(["-c:a", "libopus", "-c:s", "srt"])
             .arg(&video)
             .status()
@@ -940,12 +1006,12 @@ mod tests {
             first_cue(&ffmpeg, &video, 0, dir.path()).await,
             first_cue(&ffmpeg, &video, 1, dir.path()).await,
         ];
-        let first = spans[0].0;
+        let first = spans[0].0 - lead;
         assert!((before[0] - (first - 2500)).abs() <= 40 && (before[1] - first).abs() <= 40);
 
         let mut a = args(video.to_str().unwrap());
         a.max_shift = 10.0;
-        run(a).await.unwrap();
+        run(a, &AppConfig::default()).await.unwrap();
 
         // Default output: a synced copy beside the input; the original is untouched.
         let synced = dir.path().join("Ep01.synced.mkv");
@@ -964,6 +1030,6 @@ mod tests {
         let mut again = args(synced.to_str().unwrap());
         again.max_shift = 10.0;
         again.dry_run = true;
-        run(again).await.unwrap();
+        run(again, &AppConfig::default()).await.unwrap();
     }
 }

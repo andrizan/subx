@@ -184,7 +184,7 @@ input, and folder runs mirror the input structure under a named `[OUT]`.
 subx sync <VIDEO.mkv>                  # the subtitles inside the video
 subx sync <SUBTITLE> <VIDEO>           # an external subtitle with its video
 subx sync <FOLDER> [<VIDEO-FOLDER>]    # a whole season
-             [-o OUT | --in-place] [--audio-track 0] [--sub-track N]
+             [-o OUT | --in-place] [--audio-lang jpn] [--audio-track N] [--sub-track N]
              [--max-shift 120] [--min-confidence 0.2] [--dry-run]
              [-r] [--ext .srt,.ass,.ssa,.vtt]
 ```
@@ -230,12 +230,18 @@ summary closes the run:
 | `[NO SUBTITLES]` | the video has no subtitle track |
 | `[FAILED]` | something went wrong (the message follows); the other videos carry on |
 
-What gets matched is where lines *start*: ffmpeg decodes one audio track
-(`--audio-track`, 0 = first), the moments where the voice band suddenly gets
-louder are found, and the offset that puts the most cue starts on those onsets
-wins. It is a plain energy measure, not a trained detector, so a loud music or
-effects onset counts like a voice, but it keeps working on dense, music-backed
-dialogue where an on/off speech detector calls nearly everything speech.
+The audio is the first track in `--audio-lang` (default `[encode] audio_lang`,
+`jpn`), so a dub that comes first is not taken for the original; without such a
+track it is the first one, with a warning when there are several.
+`--audio-track N` (0 = first) picks one directly. The `Reference` line says which
+track was used. Audio that starts later than the video keeps its delay.
+
+What gets matched is where lines *start*: ffmpeg decodes that track, the moments
+where the voice band suddenly gets louder are found, and the offset that puts the
+most cue starts on those onsets wins. It is a plain energy measure, not a trained
+detector, so a loud music or effects onset counts like a voice, but it keeps
+working on dense, music-backed dialogue where an on/off speech detector calls
+nearly everything speech.
 
 Only dialogue cues take part. Ignored while matching, but still moved with the
 rest: karaoke syllables (an Effect plus at most three characters of text),
@@ -248,9 +254,12 @@ the dialogue without adding up to much.
 
 The search covers ±`--max-shift` seconds (default 120) and moves every event by
 the same amount: there is no split or frame-rate correction, so a subtitle for
-a different cut of the episode only lines up where the cuts agree. Cue starts
-are lined up with speech onsets to within about 100 ms, and offsets of up to
-150 ms count as already in sync.
+a different cut of the episode only lines up where the cuts agree. Against audio,
+cue starts are placed 120 ms (3 frames) before the speech onsets, as professional
+subtitles are, because a line that comes up with the voice reads as late. The
+onsets are good to about 100 ms, and offsets of up to 150 ms count as already in
+sync. Signs (posters, papers, titles) move with the dialogue: when a release has
+the two timed apart, the signs keep that difference, a few frames as a rule.
 
 Every result carries a confidence from 0 to 1 (how far the best offset stands
 out from chance) and the number of cue starts it was based on. Below
@@ -578,7 +587,7 @@ so secrets and machine paths belong there.
 | `[encode] template` | — | StaxRip template name (required by `encode`) |
 | `[encode] prefix` / `tag` | `""` | output name prefix and parenthesized tag |
 | `[encode] resolution` | `""` | `WIDTHxHEIGHT` locked in StaxRip; empty keeps the template's size |
-| `[encode] audio_lang` / `sub_lang` | `"jpn"` / `"id"` | audio track kept; subtitle language fallback |
+| `[encode] audio_lang` / `sub_lang` | `"jpn"` / `"id"` | audio track kept, and the one `sync` listens to; subtitle language fallback |
 | `[encode] embedded_sub_lang` | `"ind"` | language of the text subtitle inside the video used when the folder has none |
 | `[encode] work_dir` | temp | folder for per-episode work copies |
 | `[encode] engine` | `"native"` | `native` or `staxrip` |

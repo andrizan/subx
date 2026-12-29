@@ -28,7 +28,7 @@ pub async fn dispatch(cli: Cli, cfg: AppConfig) -> Result<()> {
         Commands::Extract(a) => extract::run(a).await,
         Commands::Clean(a) => clean::run(a).await,
         Commands::Shift(a) => shift::run(a).await,
-        Commands::Sync(a) => sync::run(a).await,
+        Commands::Sync(a) => sync::run(a, &cfg).await,
         Commands::Filter(a) => filter::run(a).await,
         Commands::Mux(a) => mux::run(a).await,
         Commands::Convert(a) => convert::run(a).await,

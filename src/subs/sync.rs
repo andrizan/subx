@@ -48,9 +48,13 @@ const BACKGROUND_BINS: i64 = 12_000;
 /// Offsets this close to the winner are its own shoulder, not background (3 s).
 const PEAK_GUARD_BINS: i64 = 300;
 
-/// Offsets up to this size count as already in sync. Authors start a cue a
-/// little before the speech, which the measurement reports as a small offset
-/// of its own, and the onsets are only good to about 100 ms anyway.
+/// How long before the voice a well-timed line comes up (3 frames at 24 fps):
+/// a line that appears with the voice already reads as late. Professional
+/// subtitles of 37 episodes led the onsets measured here by 10 to 270 ms.
+pub const LEAD_IN_MS: i64 = 120;
+
+/// Offsets up to this size count as already in sync: authors differ in how much
+/// they lead the voice, and the onsets are only good to about 100 ms anyway.
 pub const IN_SYNC_MS: i64 = 150;
 
 /// "Something starts here" strength per 10 ms bin, zero mean so that cue
@@ -61,8 +65,8 @@ pub struct Onsets {
 }
 
 impl Onsets {
-    /// From per-bin onset strengths, e.g. energy onsets of an audio track.
-    pub fn from_strength(mut strength: Vec<f32>) -> Self {
+    /// From per-bin onset strengths.
+    fn from_strength(mut strength: Vec<f32>) -> Self {
         if !strength.is_empty() {
             let mean = strength.iter().map(|&s| f64::from(s)).sum::<f64>() / strength.len() as f64;
             for s in &mut strength {
@@ -70,6 +74,13 @@ impl Onsets {
             }
         }
         Self { strength }
+    }
+
+    /// From the speech onsets of an audio track, heard [`LEAD_IN_MS`] early so that
+    /// the best offset leaves every line that much ahead of the voice.
+    pub fn from_speech(mut strength: Vec<f32>) -> Self {
+        strength.drain(..strength.len().min((LEAD_IN_MS / BIN_MS) as usize));
+        Self::from_strength(strength)
     }
 
     /// From the cue starts of an already-timed subtitle: each start becomes a

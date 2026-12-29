@@ -83,7 +83,12 @@ pub async fn detect(ffmpeg: &Path, media: &Path, audio_track: u32) -> Result<Vec
         .arg("-map")
         .arg(format!("0:a:{audio_track}"))
         .args(["-ac", "1", "-ar", "8000"])
-        .args(["-af", "highpass=f=200,lowpass=f=3400"])
+        // Raw PCM has no timestamps: without `first_pts=0` audio that starts a
+        // second into the video would be heard a second early.
+        .args([
+            "-af",
+            "aresample=async=1:first_pts=0,highpass=f=200,lowpass=f=3400",
+        ])
         .args(["-f", "s16le", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -235,6 +240,26 @@ mod tests {
         }
         // Silence between the bursts stays quiet.
         assert!(strength[300..380].iter().all(|&s| s < 1.0));
+
+        // Audio that starts a second into the video is heard a second in.
+        let late = dir.path().join("late.mkv");
+        let made = std::process::Command::new(&ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=black:s=64x64:d=11")
+            .args(["-itsoffset", "1", "-i"])
+            .arg(&wav)
+            .args(["-map", "0:v", "-map", "1:a"])
+            .args(["-c:v", "mpeg4", "-c:a", "flac"])
+            .arg(&late)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let strength = detect(&ffmpeg, &late, 0).await.unwrap();
+        let top = (0..350)
+            .max_by(|&a, &b| strength[a].total_cmp(&strength[b]))
+            .unwrap();
+        assert!(top.abs_diff(200) <= 6, "first burst peaks at {top}");
+
         // A missing audio track is an error that names the track.
         let err = detect(&ffmpeg, &wav, 3).await.unwrap_err().to_string();
         assert!(err.contains("audio track 3"), "{err}");
