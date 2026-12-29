@@ -30,9 +30,12 @@ cargo build --release       # or binary at target/release/subx.exe
 ```
 
 Prebuilt archives (`subx-<version>-<target>.zip` / `.tar.xz` with `SHA256SUMS`)
-are on the Releases page for Windows x64/arm64, Linux x64/arm64 (static) and
-macOS arm64; unpack and put `subx` on `PATH`, then keep it current with
-`subx self-update` (see [`self-update`](#self-update--update-subx-itself)).
+are on the Releases page for Windows x64/arm64 and Linux x64/arm64 (static), and
+for macOS on Apple Silicon in the releases whose macOS build succeeded; unpack
+and put `subx` on `PATH`, then keep it current with `subx self-update` (see
+[`self-update`](#self-update--update-subx-itself)). HTTPS servers are checked
+against the certificates the system trusts, so a minimal Linux needs its
+`ca-certificates` package.
 On Arch Linux, `paru -S subx-bin` installs the same static binary from the AUR
 as `/usr/bin/subx` (with `ffmpeg`; `mkvtoolnix-cli` and `yt-dlp` are optional
 dependencies); update it through the AUR helper, not `self-update`, and keep
@@ -560,9 +563,10 @@ update. The folder holding `subx` must be writable.
 - `--force` reinstalls even when already on that version; `--no-verify` skips
   the checksum.
 
-Prebuilt targets: Windows x64/arm64, Linux x64/arm64, macOS arm64. A copy
-installed with `cargo install` is replaced by the prebuilt one, so
-`cargo install --list` stops matching it.
+Prebuilt targets: Windows x64/arm64, Linux x64/arm64, and macOS on Apple Silicon.
+macOS is optional: a release whose macOS build failed has no archive for it, and
+`self-update` says so and changes nothing. A copy installed with `cargo install`
+is replaced by the prebuilt one, so `cargo install --list` stops matching it.
 
 ## Configuration
 

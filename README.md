@@ -87,8 +87,9 @@ SUBX_PARITY_NATIVE=a.mkv SUBX_PARITY_REFERENCE=b.mkv cargo test -- --ignored par
 Conventions: [`AGENTS.md`](AGENTS.md); architecture and roadmap:
 [`docs/DESIGN.md`](docs/DESIGN.md). Every PR builds release binaries for all
 supported targets (7-day artifacts); a `v*` tag publishes archives for
-Windows x64/arm64, Linux x64/arm64 (static musl) and macOS arm64, plus
-`SHA256SUMS` and a changelog, then updates the `subx-bin` AUR package.
+Windows x64/arm64, Linux x64/arm64 (static musl) and, when its build succeeds,
+macOS on Apple Silicon, plus `SHA256SUMS` and a changelog, then updates the
+`subx-bin` AUR package.
 
 ## License
 

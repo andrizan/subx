@@ -342,23 +342,29 @@ shipped with it (see the official-only policy above).
 |---|---|---|---|
 | 1 | `x86_64-pc-windows-msvc` | `windows-latest` | everything, including the StaxRip engine, VapourSynth and qaac paths; unit + e2e tests in CI |
 | 2 | `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | `ubuntu-latest`, `ubuntu-24.04-arm` | all subtitle commands; native encode with tools from `PATH` or `tools install ffmpeg`; unit + e2e tests (ffmpeg from apt) |
-| 3 | `aarch64-pc-windows-msvc`, `aarch64-apple-darwin` | `windows-11-arm`, `macos-15` | built, `subx --version` smoke test and unit tests only |
+| 3 | `aarch64-pc-windows-msvc` | `windows-11-arm` | built, `subx --version` smoke test and unit tests only |
+| optional | `aarch64-apple-darwin` (no Intel build) | `macos-15` | as tier 3, but a failed or stuck build neither fails CI nor holds up a release, which then goes out without a macOS archive |
 
 musl targets give static binaries that run on any glibc; `reqwest` already uses
-`rustls`, so no OpenSSL is involved. Every target builds natively on its own
+`rustls`, so no OpenSSL is involved. Its crypto provider is `ring`, installed by
+`common::http`, because the default (`aws-lc`) needs CMake and a C toolchain on
+the musl and Windows ARM runners; `clippy.toml` rejects clients built any other
+way. Every target builds natively on its own
 runner (`cargo build --release --target <t>`, `musl-tools` from apt on Linux),
 no cross toolchains.
 
 `ci.yml` (every push and PR; `permissions: contents: read`; concurrency cancels
 superseded PR runs, runs on `main` always finish; every job has a
 `timeout-minutes`; `Swatinem/rust-cache` restores everywhere but saves only on
-`main`, so PR runs do not evict its caches):
+`main`, so PR runs do not evict its caches). Jobs do not wait for each other, so
+a run takes as long as its slowest job; changes to `docs/` or the top-level
+`*.md` alone do not start one:
 
 - `check` (ubuntu): `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, with `Swatinem/rust-cache`.
 - `msrv` (ubuntu): `cargo check` on the toolchain named by `rust-version`.
 - `deny` (ubuntu): `EmbarkStudios/cargo-deny-action` — advisories, licenses, duplicate crates; justified by the download code in `tools.rs`.
 - `actionlint`: lints the workflows themselves.
-- `build` (matrix over all tiers): release build per target, uploaded as a 7-day artifact so every PR yields testable binaries.
+- `build` (matrix over all tiers): release build per target, uploaded as a 7-day artifact so every PR yields testable binaries. Unit tests run before the upload on Linux and macOS, and in a job of their own on the slower Windows runners.
 - `e2e` (ubuntu + windows): installs ffmpeg (apt / choco), runs `cargo test -- --ignored` with `GITHUB_TOKEN` set, which the release lookup test sends so it is not refused (HTTP 403) by the unauthenticated per-IP API limit of shared runners.
 
 `security.yml` (pushes to `main`, PRs that change `Cargo.lock`, weekly cron):
@@ -378,7 +384,7 @@ silently stopped updating after the first publish.
 
 1. Guard: the tag must equal `Cargo.toml` `version`, otherwise fail before building.
 2. Build matrix identical to `ci.yml` (shared through a reusable `workflow_call` job so the two files cannot drift).
-3. Package per target: `subx-<version>-<target>.zip` on Windows, `.tar.xz` elsewhere, containing the binary, `README.md`, `LICENSE`, `subx.toml`, `subx.local.toml.example`.
+3. Package per target: `subx-<version>-<target>.zip` on Windows, `.tar.xz` elsewhere, containing the binary, `README.md`, `LICENSE`, `subx.toml`, `subx.local.toml.example`. A missing macOS binary is only a warning.
 4. `SHA256SUMS` over every archive; changelog from `cliff.toml` via `orhun/git-cliff-action` (replaces the current `docker run`).
 5. `softprops/action-gh-release` with `fail_on_unmatched_files: true`; a tag with a `-` (`v1.4.0-rc.1`) is published as a pre-release, so it never becomes the latest release that `subx self-update` installs (it can still be installed with `--to`).
 6. `aur` (stable tags only — a `-` in the tag is invalid in `pkgver`): in an `archlinux:base-devel` container, render `pkg/aur/PKGBUILD` (`subx-bin`, repackaging the two Linux musl archives) with the tag's version and the published `SHA256SUMS`, build it with `makepkg` and smoke-test the binary, generate `.SRCINFO`, then push both to `ssh://aur@aur.archlinux.org/subx-bin.git`. Needs the repo secret `AUR_SSH_PRIVATE_KEY` (a key registered on the maintainer's AUR account); the AUR host key is pinned in the workflow. A failure here leaves the GitHub Release intact and can be re-run on its own.
@@ -393,7 +399,7 @@ Versions current on 2026-12-12: `actions/checkout` v7.0.1,
 `aquasecurity/trivy-action` v0.36.0, `rhysd/actionlint` v1.7.12.
 `dtolnay/rust-toolchain` publishes no versioned releases: it is pinned to a
 `master` commit (2026-12-10) that Dependabot cannot refresh, and every use names
-the toolchain through its `toolchain:` input; bump that SHA by hand. `[profile.release]` gets `lto = "fat"`,
+the toolchain through its `toolchain:` input; bump that SHA by hand. `[profile.release]` gets `lto = "thin"`,
 `codegen-units = 1`, `panic = "abort"` next to the existing `strip = true`.
 
 ## Performance budget
@@ -440,7 +446,7 @@ Remove: `chardetng`, `encoding_rs`, `console`, `rayon`, `similar`, `thiserror`
 `sha2`, and for the TUI `ratatui` + `toml_edit`; `.tar.xz` goes through the system `tar`, so no C
 dependency is linked. Trim: `reqwest` with `default-features = false` (one TLS stack),
 `tokio` to `rt-multi-thread, macros, process, fs, io-util, time, sync`.
-`Cargo.toml`: `rust-version`, release profile `lto = "fat"`, `codegen-units = 1`,
+`Cargo.toml`: `rust-version`, release profile `lto = "thin"`, `codegen-units = 1`,
 `panic = "abort"`. Remove the crate-level `#![allow(dead_code)]`.
 
 ## Roadmap
