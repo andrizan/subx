@@ -385,7 +385,7 @@ silently stopped updating after the first publish.
 
 `release.yml` (called by `ci.yml`; `permissions: contents: read`, `contents: write` on the publishing job only). Raising `version` in `Cargo.toml` is what triggers a release; tags are not pushed by hand:
 
-1. Version check: stop here, successfully, when the version in `Cargo.toml` already has a tag. Runs on `main` never overlap, so one version cannot be released twice.
+1. Version check: stop here, successfully, when the version in `Cargo.toml` already has a tag. Only one `release` job runs at a time, so two runs cannot publish the same version.
 2. Download the binaries that this very run built and tested; nothing is built again.
 3. Package per target: `subx-<version>-<target>.zip` on Windows, `.tar.xz` elsewhere, containing the binary, `README.md`, `LICENSE`, `subx.toml`, `subx.local.toml.example`. macOS is included if it is ready by then.
 4. `SHA256SUMS` over every archive; changelog from `cliff.toml` via `orhun/git-cliff-action` (replaces the current `docker run`).

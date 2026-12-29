@@ -18,10 +18,10 @@ permissions:
   contents: read
 
 # A new push to a PR supersedes its running checks. Runs on main always finish and
-# never overlap, so one version cannot be released twice.
+# do not queue behind each other: one can sit for long waiting for a macOS runner.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -168,6 +168,10 @@ jobs:
     name: Release
     needs: [check, msrv, deny, actionlint, build, e2e]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # One at a time, so that two runs cannot release the same version.
+    concurrency:
+      group: release
+      cancel-in-progress: false
     uses: ./.github/workflows/release.yml
     permissions:
       contents: write # used by its publishing job only
