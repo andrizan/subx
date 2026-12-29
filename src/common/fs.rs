@@ -24,6 +24,21 @@ pub fn sanitize_filename(name: &str) -> String {
     out
 }
 
+/// Punctuation in the order a culture-aware sort puts it, all before digits and letters.
+const PUNCTUATION: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
+
+/// Sort key that lists names the way PowerShell does: case ignored, `_Sub` before
+/// `[Group]` before `Show`. Byte order has these the other way round.
+pub fn listing_key(name: &str) -> Vec<(bool, usize)> {
+    name.chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match PUNCTUATION.find(c) {
+            Some(rank) => (false, rank),
+            None => (true, c as usize),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,5 +87,29 @@ mod io_tests {
         write_atomic(&p, "hello").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "hello");
         assert!(!dir.path().join("sub").join("a.srt.tmp").exists());
+    }
+
+    #[test]
+    fn listing_order_puts_punctuation_before_letters_and_ignores_case() {
+        let mut names = [
+            "show b",
+            "Show a",
+            "[Grp] Show",
+            "1 Show",
+            "_Sub_Show",
+            "Show.x",
+        ];
+        names.sort_by_cached_key(|n| listing_key(n));
+        assert_eq!(
+            names,
+            [
+                "_Sub_Show",
+                "[Grp] Show",
+                "1 Show",
+                "Show a",
+                "show b",
+                "Show.x"
+            ]
+        );
     }
 }

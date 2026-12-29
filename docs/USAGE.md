@@ -365,15 +365,17 @@ subtitles are then looked up in the video's folder). For every video:
    subtitle count, no fonts); the work copy is deleted only when that passes.
 
 - Output name: `<prefix> <series> - <NN> (<tag>).mkv` in `<DEST>`, with
-  `S2 - 05` for an episode tagged with its season and `- OVA 01` / `- Movie 2`
-  for the others. `--series` defaults to the name of the **`<DEST>` folder**, not
-  of the source. Episodes whose output already exists are skipped (delete the
-  file to redo one).
+  `S2 - 05` / `S2 - OVA 01` for an episode or OVA of a tagged season and
+  `- OVA 01` / `- Movie 2` for the others. `--series` defaults to the name of the
+  **`<DEST>` folder**, not of the source. Episodes whose output already exists are
+  skipped (delete the file to redo one).
 - Episode numbers come from file names, in this priority: `S01E09` (`S00E01` is
   an OVA), `OVA 2`, `SP 1`/`Special 1`, `Movie`/`Film`/`Gekijouban`, a season tag
   with the number after it (`Show S2 BD - 05`, season 2 and up), ` - 09`,
   `EP9`/`E09`, then the last standalone 1–3 digit number (so `480p`, `x265` and
   years never count); bracketed groups are ignored and `v2` revisions still pair.
+  The `.S2.<title>.id` that `extract` appends is a stream index, not season 2, and
+  is ignored too (also by `mux --batch-dir` and `sync`).
   `--only` takes comma-separated episodes and ranges: `--only 5,8-10,OVA 1-3,S2E1-3`.
 - A folder with several seasons (`S01E01` … `S02E01` …) pairs with subtitles
   numbered straight through: season 2 continues after the last episode of season 1
@@ -382,8 +384,14 @@ subtitles are then looked up in the video's folder). For every video:
   single season the numbers stay as they are. `--only 13` and `--only S2E1` both
   select it; the output is still named `S2 - 01`.
 - A release that calls itself an OVA without a number (`S1 - 14 (OVA)`,
-  `S2 OVA - 14`) is numbered `OVA 01`, `OVA 02`, … in name order, which is how
-  OVA subtitles are numbered.
+  `S2 OVA - 14`) is numbered `OVA 01`, `OVA 02`, … by season, then name, which is
+  how OVA subtitles are numbered; `--only "OVA 2"` means this number. The output
+  counts per season instead: `S1 - OVA 01`, `S2 - OVA 01`. An OVA with no season
+  tag belongs to season 1 when that season is untagged as well; otherwise to the
+  one season it continues (13 after a 12-episode season 3), or to none and comes
+  last. A subtitle such as `14_OVA` goes with the OVA video numbered 14.
+- Several subtitles of one episode are all added, in name order (the first is the
+  default track); files with identical content are added once.
 - An episode with no external subtitle uses the text subtitle inside the video
   in `--embedded-sub-lang` (default `ind`; `--sub-lang` counts too), extracted
   to the work folder; the track that is not forced comes first. Picture

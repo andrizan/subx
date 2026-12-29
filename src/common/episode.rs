@@ -1,13 +1,16 @@
 //! Episode identity shared by every command that pairs files of one episode
 //! (`encode`, `mux --batch-dir`). One parser, one comparison key.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::Path;
 use std::sync::LazyLock;
 
 use anyhow::{Context, Result};
 use regex::Regex;
+
+use crate::common::fs::listing_key;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Kind {
@@ -21,13 +24,23 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EpisodeId {
     pub kind: Kind,
-    /// Only set when the name carries `S01E05`-style numbering.
+    /// Only set when the name carries `S01E05`-style numbering, and on the
+    /// [`VideoId::label`] of an OVA whose season is known.
     pub season: Option<u16>,
     pub number: u16,
     /// `v2` release revisions; ignored for matching.
     pub version: Option<u8>,
 }
 
+/// What `extract` adds to a video's name: `.S<stream index>[.<track title>].<lang>`.
+/// A "title" that starts like an episode (`E05`, `05`, `-`) means the `S2` before
+/// it is a season tag after all.
+static EXTRACTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)^(.+)\.S(?:0|[1-9]\d?)(?:\.(?:[^e\d-].*|e(?:\D.*)?)?)?\.[a-z]{2,3}(\.(?:ass|ssa|srt))$",
+    )
+    .unwrap()
+});
 static BRACKETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[[^\]]*\]|\([^)]*\)").unwrap());
 static SEASON_EP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)\bS(\d{1,2})\s*E0*(\d{1,3})(?:v(\d))?\b").unwrap());
@@ -45,6 +58,9 @@ static OVA_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[(\[]\s*OVA\
 static OVA_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bOVA\b").unwrap());
 /// A season tag with no episode part: `Show S2 BD - 05`.
 static SEASON_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bS0*(\d{1,2})\b").unwrap());
+/// The season an OVA names, with or without an episode part (`S2`, `S02E14`).
+static OVA_SEASON: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\bS0*([1-9]\d?)(?:\s*E\d+)?\b").unwrap());
 /// The episode number after a ` - ` or a run of spaces (what ` - ` becomes in
 /// `Show_S2_BD___01`).
 static AFTER_SEASON_TAG: LazyLock<Regex> =
@@ -58,6 +74,16 @@ static RANGE: LazyLock<Regex> =
     // `10-13`, `OVA 1-3`, `OVA1-OVA2`, `S2E1-3`: a repeated prefix after the dash is ignored.
     LazyLock::new(|| Regex::new(r"^(.*?)0*(\d+)\s*-\s*\D*0*(\d+)$").unwrap());
 
+/// The name without what `extract` added, so a stream index is not a season.
+fn without_track_suffix(name: &str) -> Cow<'_, str> {
+    EXTRACTED.replace(name, "$1$2")
+}
+
+/// Bracketed groups and underscores never carry the number.
+fn clean(text: &str) -> String {
+    BRACKETS.replace_all(text, " ").replace('_', " ")
+}
+
 fn num<T: std::str::FromStr>(c: &regex::Captures<'_>, i: usize) -> Option<T> {
     c.get(i).and_then(|m| m.as_str().parse().ok())
 }
@@ -65,7 +91,8 @@ fn num<T: std::str::FromStr>(c: &regex::Captures<'_>, i: usize) -> Option<T> {
 impl EpisodeId {
     /// Parse a file name (any extension chain, e.g. `Show - 09.S0.id.ass`).
     pub fn from_file_name(name: &str) -> Option<Self> {
-        let stem = Path::new(name).file_stem()?.to_str()?;
+        let name = without_track_suffix(name);
+        let stem = Path::new(&*name).file_stem()?.to_str()?;
         Self::parse(stem)
     }
 
@@ -77,7 +104,7 @@ impl EpisodeId {
     /// `480p`, `x265` and years never count). Bracketed groups and underscores
     /// are ignored.
     pub fn parse(text: &str) -> Option<Self> {
-        let cleaned = BRACKETS.replace_all(text, " ").replace('_', " ");
+        let cleaned = clean(text);
         if let Some(c) = SEASON_EP.captures(&cleaned) {
             let number = num(&c, 2)?;
             return Some(match num::<u16>(&c, 1) {
@@ -167,11 +194,12 @@ impl fmt::Display for EpisodeId {
 
 impl EpisodeId {
     /// What follows the series name in an output file name: `S2 - 05` for a
-    /// season-tagged episode (numbered within its season), else `- 09`,
-    /// `- OVA 01`, `- Movie 2`.
+    /// season-tagged episode (numbered within its season), `S2 - OVA 01` for an
+    /// OVA of a known season, else `- 09`, `- OVA 01`, `- Movie 2`.
     pub fn file_label(&self) -> String {
         match (self.kind, self.season) {
             (Kind::Episode, Some(s)) => format!("S{s} - {:02}", self.number),
+            (Kind::Ova, Some(s)) => format!("S{s} - {self}"),
             _ => format!("- {self}"),
         }
     }
@@ -179,8 +207,16 @@ impl EpisodeId {
 
 /// A name that calls itself an OVA, in brackets (`[OVA]`, `(OVA)`) or without.
 pub fn mentions_ova(name: &str) -> bool {
-    let cleaned = BRACKETS.replace_all(name, " ").replace('_', " ");
-    OVA_TAG.is_match(name) || OVA_WORD.is_match(&cleaned)
+    OVA_TAG.is_match(name) || OVA_WORD.is_match(&clean(&without_track_suffix(name)))
+}
+
+/// How a video of a folder is identified, see [`Numbering::video`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoId {
+    /// What subtitles and `--only` match: seasons and OVAs counted straight through.
+    pub id: EpisodeId,
+    /// What the output file is named after: numbered within its season.
+    pub label: EpisodeId,
 }
 
 /// Season-aware episode numbers for the videos of one folder.
@@ -189,18 +225,27 @@ pub fn mentions_ova(name: &str) -> bool {
 /// subtitles numbered straight through, so season N continues after the last
 /// episode of the seasons before it (season 2 episode 1 becomes 13 after a
 /// 12-episode season). A folder with one season keeps its numbers as they are.
+///
+/// A release that calls itself an OVA without an OVA number (`S1 - 14 (OVA)`,
+/// `S2 OVA - 14`: 14 is the TV numbering) is numbered `OVA 01`, `OVA 02`, ... by
+/// season, then name, which is how the subtitles of OVAs are numbered.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Numbering {
     /// Season -> episodes in the seasons before it.
     offset: BTreeMap<u16, u32>,
+    /// The videos that call themselves an OVA, by file name.
+    ovas: HashMap<String, VideoId>,
+    /// Key an OVA video would have as an episode -> its OVA number.
+    ova_by_episode: HashMap<String, EpisodeId>,
 }
 
 impl Numbering {
     /// From the file names of the videos.
     pub fn for_videos<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
+        let names: Vec<&str> = names.into_iter().collect();
         let ids: Vec<EpisodeId> = names
-            .into_iter()
-            .filter_map(EpisodeId::from_file_name)
+            .iter()
+            .filter_map(|n| EpisodeId::from_file_name(n))
             .collect();
         let mut last: BTreeMap<u16, u32> = BTreeMap::new();
         for id in &ids {
@@ -224,17 +269,108 @@ impl Numbering {
         let mut offset = BTreeMap::new();
         if last.len() > 1 {
             let mut before = 0;
-            for (season, count) in last {
+            for (&season, &count) in &last {
                 offset.insert(season, before);
                 before += count;
             }
         }
-        Self { offset }
+        let mut numbering = Self {
+            offset,
+            ..Self::default()
+        };
+        numbering.number_ovas(&names, &last);
+        numbering
     }
 
-    /// The id matching and `--only` work with: a season-tagged episode gets its
+    /// `last` is the last episode of every season.
+    fn number_ovas(&mut self, names: &[&str], last: &BTreeMap<u16, u32>) {
+        let season_tag = |name: &str| {
+            OVA_SEASON
+                .captures(&clean(name))
+                .and_then(|c| num::<u16>(&c, 1))
+        };
+        // Where season 1 is not tagged, an untagged OVA belongs to it like any
+        // untagged episode. Where it is, the OVA belongs to the one season it
+        // continues (13 after a 12-episode season 3), or comes last.
+        let s1_tagged = names.iter().any(|n| season_tag(n) == Some(1));
+        let continued = |id: &EpisodeId| {
+            let mut hits = last
+                .iter()
+                .filter(|(_, count)| **count + 1 == u32::from(id.number));
+            match (hits.next(), hits.next()) {
+                (Some((season, _)), None) => Some(*season),
+                _ => None,
+            }
+        };
+
+        let mut unnumbered = Vec::new();
+        for name in names.iter().copied().filter(|n| mentions_ova(n)) {
+            let own = EpisodeId::from_file_name(name);
+            let season = season_tag(name).or_else(|| {
+                own.as_ref()
+                    .filter(|id| s1_tagged && id.kind == Kind::Episode)
+                    .and_then(continued)
+            });
+            let id = own.map(|id| self.resolve(&id));
+            match id {
+                Some(id) if id.kind == Kind::Ova => {
+                    let label = EpisodeId {
+                        season,
+                        ..id.clone()
+                    };
+                    self.ovas.insert(name.to_string(), VideoId { id, label });
+                }
+                id => {
+                    let order = season.unwrap_or(if s1_tagged { u16::MAX } else { 1 });
+                    unnumbered.push((order, name, season, id));
+                }
+            }
+        }
+        unnumbered.sort_by_cached_key(|(order, name, ..)| (*order, listing_key(name)));
+
+        let mut in_season: HashMap<Option<u16>, u16> = HashMap::new();
+        for (number, (_, name, season, episode)) in (1..).zip(unnumbered) {
+            let id = EpisodeId::plain(Kind::Ova, number);
+            let count = in_season.entry(season).or_default();
+            *count += 1;
+            let label = EpisodeId {
+                season,
+                ..EpisodeId::plain(Kind::Ova, *count)
+            };
+            if let Some(episode) = episode {
+                self.ova_by_episode
+                    .entry(episode.key())
+                    .or_insert_with(|| id.clone());
+            }
+            self.ovas.insert(name.to_string(), VideoId { id, label });
+        }
+    }
+
+    /// Identify one of the videos the numbering was made from.
+    pub fn video(&self, name: &str) -> Option<VideoId> {
+        if let Some(ova) = self.ovas.get(name) {
+            return Some(ova.clone());
+        }
+        let label = EpisodeId::from_file_name(name)?;
+        Some(VideoId {
+            id: self.resolve(&label),
+            label,
+        })
+    }
+
+    /// The [`VideoId::id`] a subtitle belongs to. One that calls itself an OVA
+    /// but has the episode number of an OVA video (`14_OVA`) follows that video.
+    pub fn subtitle(&self, name: &str) -> Option<EpisodeId> {
+        let id = self.resolve(&EpisodeId::from_file_name(name)?);
+        match self.ova_by_episode.get(&id.key()) {
+            Some(ova) if mentions_ova(name) => Some(ova.clone()),
+            _ => Some(id),
+        }
+    }
+
+    /// The number counted straight through: a season-tagged episode gets its
     /// number counted on from the earlier seasons and drops the season.
-    pub fn resolve(&self, id: &EpisodeId) -> EpisodeId {
+    fn resolve(&self, id: &EpisodeId) -> EpisodeId {
         match (id.kind, id.season) {
             (Kind::Episode, Some(season)) => {
                 let before = self.offset.get(&season).copied().unwrap_or(0);
@@ -352,6 +488,14 @@ mod tests {
             ("Movie.mkv", "Movie"),
             ("Show - 09.id.ass", "09"),
             ("Show - 09 [480p].en.srt", "09"),
+            // `extract` names: ".S2" is the stream index, and the track title is no number.
+            ("Show - 09.S2.id.ass", "09"),
+            ("Show - 09.S12.Full Subs 2.ind.srt", "09"),
+            ("Show S2 BD - 01.S3.English.id.ass", "S02E01"),
+            ("Show.S02E05.S2.id.ass", "S02E05"),
+            // A season tag in a dotted name is not such a suffix.
+            ("Show.S2.E05.id.ass", "05"),
+            ("Show.S2.05.id.ass", "05"),
         ];
         for (name, want) in cases {
             assert_eq!(id(name), want, "{name}");

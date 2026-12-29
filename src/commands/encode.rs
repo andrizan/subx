@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,7 +12,8 @@ use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::common::config::AppConfig;
-use crate::common::episode::{self, EpisodeId, Kind, Numbering};
+use crate::common::episode::{self, EpisodeId, Kind, Numbering, VideoId};
+use crate::common::fs::listing_key;
 use crate::common::tools::{self, Tool};
 use crate::media::mkv;
 
@@ -231,6 +232,20 @@ fn target_name(prefix: &str, series: &str, label: &str, tag: &str) -> String {
     }
 }
 
+/// Without the files that repeat an earlier one byte for byte: releases carry the
+/// same subtitle as several tracks, and `extract` writes each of them.
+fn distinct(subs: &[PathBuf]) -> Vec<PathBuf> {
+    if subs.len() < 2 {
+        return subs.to_vec();
+    }
+    let mut seen = HashSet::new();
+    subs.iter()
+        // An unreadable file is kept, so that using it reports the error.
+        .filter(|s| std::fs::read(s).map_or(true, |bytes| seen.insert(bytes)))
+        .cloned()
+        .collect()
+}
+
 /// Pair every video in `source` (a folder, or one video whose folder holds the
 /// subtitles) with the external subtitles of the same episode.
 fn build_plan(
@@ -255,7 +270,8 @@ fn build_plan(
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_file())
         .collect();
-    files.sort();
+    // The first subtitle of an episode becomes its default track, so order matters.
+    files.sort_by_cached_key(|p| listing_key(file_name(p).unwrap_or_default()));
     let videos: Vec<PathBuf> = if source.is_file() {
         videos
     } else {
@@ -274,53 +290,44 @@ fn build_plan(
         if std::fs::metadata(sub).map_or(0, |m| m.len()) == 0 {
             continue;
         }
-        if let Some(id) = file_name(sub).and_then(EpisodeId::from_file_name) {
-            subs_by_key
-                .entry(numbering.resolve(&id).key())
-                .or_default()
-                .push(sub.clone());
+        if let Some(id) = file_name(sub).and_then(|n| numbering.subtitle(n)) {
+            subs_by_key.entry(id.key()).or_default().push(sub.clone());
         }
     }
 
     let mut plan: Vec<Episode> = Vec::new();
-    let mut ovas = 0;
     for video in &videos {
         let name = file_name(video).unwrap_or_default();
-        let parsed = EpisodeId::from_file_name(name);
-        // A release that calls itself an OVA without numbering it ("S1 - 14
-        // (OVA)": 14 is the TV numbering) is numbered in name order, as the
-        // subtitles of OVAs are.
-        let own =
-            if episode::mentions_ova(name) && parsed.as_ref().is_none_or(|p| p.kind != Kind::Ova) {
-                ovas += 1;
-                Some(EpisodeId {
-                    kind: Kind::Ova,
-                    season: None,
-                    number: ovas,
-                    version: None,
-                })
-            } else {
-                parsed
-            };
-        let Some(own) = own else {
+        let Some(VideoId { id, label }) = numbering.video(name) else {
             tracing::warn!("Episode number not detected, skipped: {name}");
             continue;
         };
-        let id = numbering.resolve(&own);
         let key = id.key();
-        if !only.is_empty() && !only.contains(&key) && !only.contains(&own.key()) {
+        // `S2E05` selects an episode too; an OVA only goes by its own number, as
+        // the one in its label starts over every season.
+        let selected =
+            only.contains(&key) || (label.kind == Kind::Episode && only.contains(&label.key()));
+        if !only.is_empty() && !selected {
             continue;
         }
+        let target = dest.join(target_name(prefix, series, &label.file_label(), tag));
         if let Some(prev) = plan.iter().find(|e| e.id.key() == key) {
             anyhow::bail!(
                 "Two videos share episode {id}: {} and {name}",
                 file_name(&prev.video).unwrap_or_default()
             );
         }
+        if let Some(prev) = plan.iter().find(|e| e.target == target) {
+            anyhow::bail!(
+                "Two videos share the output name {}: {} and {name}",
+                file_name(&target).unwrap_or_default(),
+                file_name(&prev.video).unwrap_or_default()
+            );
+        }
         plan.push(Episode {
-            subs: subs_by_key.get(&key).cloned().unwrap_or_default(),
+            subs: subs_by_key.get(&key).map_or_else(Vec::new, |s| distinct(s)),
             embedded: None,
-            target: dest.join(target_name(prefix, series, &own.file_label(), tag)),
+            target,
             video: video.clone(),
             id,
         });
@@ -1334,7 +1341,7 @@ mod tests {
         // Numbered straight through, or by season: both reach the same episode.
         touch(&src.join("Show - 02.id.ass"), "x");
         touch(&src.join("Show - 03.id.ass"), "x");
-        touch(&src.join("_Sub__Show_S2_BD___01.S0.id.ass"), "x");
+        touch(&src.join("_Sub__Show_S2_BD___01.S0.id.ass"), "y");
 
         let dest = Path::new("out");
         let plan = build_plan(src, dest, "", "Show", "T", &[]).unwrap();
@@ -1363,7 +1370,125 @@ mod tests {
         let dest = Path::new("out");
         let plan = build_plan(src, dest, "", "Show", "T", &[]).unwrap();
         assert_eq!(summary(&plan), ["01:0", "OVA 01:1", "OVA 02:1"]);
-        assert_eq!(plan[1].target, dest.join("Show - OVA 01 (T).mkv"));
+        // The output is numbered within its season, matching goes straight through.
+        assert_eq!(plan[1].target, dest.join("Show S1 - OVA 01 (T).mkv"));
+        assert_eq!(plan[2].target, dest.join("Show S2 - OVA 01 (T).mkv"));
+
+        // `--only` means the straight-through number, not the one in the output name.
+        let only = episode::expand_selection("OVA 1").unwrap();
+        let picked = build_plan(src, dest, "", "Show", "T", &only).unwrap();
+        assert_eq!(summary(&picked), ["OVA 01:1"]);
+    }
+
+    fn targets(plan: &[Episode]) -> Vec<String> {
+        plan.iter()
+            .map(|e| {
+                format!(
+                    "{} -> {}",
+                    e.id,
+                    file_name(&e.target).unwrap().trim_end_matches(".mkv")
+                )
+            })
+            .collect()
+    }
+
+    fn plan_of(names: &[&str]) -> Vec<Episode> {
+        let dir = tempfile::tempdir().unwrap();
+        for name in names {
+            touch(&dir.path().join(name), name);
+        }
+        build_plan(dir.path(), Path::new("out"), "", "Show", "", &[]).unwrap()
+    }
+
+    #[test]
+    fn ovas_are_ordered_by_season_before_name() {
+        // By name alone the season 2 release ("[A]") would come first.
+        let plan = plan_of(&["[A] Show S2 OVA - 14.mkv", "[B] Show S1 - 13 (OVA).mkv"]);
+        assert_eq!(
+            targets(&plan),
+            ["OVA 02 -> Show S2 - OVA 01", "OVA 01 -> Show S1 - OVA 01"]
+        );
+        // Within a season names go as a folder listing shows them.
+        let plan = plan_of(&["Show - 02 [OVA].mkv", "[Grp] Show - 03 [OVA].mkv"]);
+        assert_eq!(file_name(&plan[0].video), Some("[Grp] Show - 03 [OVA].mkv"));
+        assert_eq!(
+            targets(&plan),
+            ["OVA 01 -> Show - OVA 01", "OVA 02 -> Show - OVA 02"]
+        );
+    }
+
+    #[test]
+    fn an_untagged_ova_joins_the_season_it_continues() {
+        // Season 1 is tagged, so 4 can only follow the three episodes of season 2.
+        let plan = plan_of(&[
+            "Show S01E01.mkv",
+            "Show S01E02.mkv",
+            "Show S02E01.mkv",
+            "Show S02E02.mkv",
+            "Show S02E03.mkv",
+            "Show - 04 (OVA).mkv",
+            "Show - 09 (OVA).mkv",
+        ]);
+        // 9 continues no season: it comes last and gets no season in its name.
+        assert_eq!(
+            targets(&plan)[..2],
+            ["OVA 01 -> Show S2 - OVA 01", "OVA 02 -> Show - OVA 01"]
+        );
+
+        // An untagged season 1 owns the untagged OVA, ahead of season 2's.
+        let plan = plan_of(&[
+            "Show - 01.mkv",
+            "Show - 02 (OVA).mkv",
+            "Show S2 - 01.mkv",
+            "Show S2 OVA - 02.mkv",
+        ]);
+        assert_eq!(
+            targets(&plan)[1..],
+            [
+                "OVA 01 -> Show - OVA 01",
+                "03 -> Show S2 - 01",
+                "OVA 02 -> Show S2 - OVA 01"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_numbered_ova_keeps_its_number_and_names_its_season() {
+        let plan = plan_of(&["Show S2 - OVA 3.mkv", "Show - OVA 1.mkv"]);
+        assert_eq!(
+            targets(&plan),
+            ["OVA 01 -> Show - OVA 01", "OVA 03 -> Show S2 - OVA 03"]
+        );
+    }
+
+    #[test]
+    fn a_subtitle_numbered_like_its_ova_video_follows_it() {
+        // "14_OVA" is the video's own episode number; plain "14" is no OVA.
+        let plan = plan_of(&[
+            "Show S1 - 13 (OVA).mkv",
+            "Show S2 OVA - 14.mkv",
+            "_Sub__Show_14_OVA.S2.id.ass",
+            "Show - 14.id.ass",
+        ]);
+        assert_eq!(summary(&plan), ["OVA 01:0", "OVA 02:1"]);
+        assert_eq!(
+            file_name(&plan[1].subs[0]),
+            Some("_Sub__Show_14_OVA.S2.id.ass")
+        );
+    }
+
+    #[test]
+    fn identical_subtitles_are_used_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path();
+        touch(&src.join("Show - 09.mkv"), "");
+        touch(&src.join("Show - 09.S2.id.ass"), "same");
+        touch(&src.join("Show - 09.S3.id.ass"), "same");
+        touch(&src.join("Show - 09.S4.en.ass"), "else");
+
+        let plan = build_plan(src, Path::new("out"), "", "Show", "T", &[]).unwrap();
+        let names: Vec<_> = plan[0].subs.iter().filter_map(|s| file_name(s)).collect();
+        assert_eq!(names, ["Show - 09.S2.id.ass", "Show - 09.S4.en.ass"]);
     }
 
     #[test]
