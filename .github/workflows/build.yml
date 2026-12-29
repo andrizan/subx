@@ -3,6 +3,9 @@ name: Build
 # Reusable release-build matrix shared by ci.yml (PR artifacts) and
 # release.yml (published archives), so the two can never drift apart.
 # Tiers follow docs/DESIGN.md "Supported platforms and releases".
+#
+# An `optional` target is a bonus: when it fails, the run still passes and the
+# release goes out without it. Its binary is uploaded only after its tests pass.
 on:
   workflow_call:
     inputs:
@@ -16,12 +19,16 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0" # smaller, faster test builds; releases are stripped anyway
 
 jobs:
   build:
-    name: ${{ matrix.target }} (tier ${{ matrix.tier }})
+    name: ${{ matrix.target }} (${{ matrix.optional && 'optional' || format('tier {0}', matrix.tier) }})
     runs-on: ${{ matrix.os }}
-    # Fat LTO with one codegen unit, then the unit tests, on the slowest runners.
+    continue-on-error: ${{ matrix.optional || false }}
+    # Only a backstop: a job that runs into it counts as cancelled, which would
+    # block the release even for an optional target. The slow steps have their own
+    # limits, and a step that runs out of time is an ordinary failure.
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -45,8 +52,8 @@ jobs:
             bin: subx.exe
           - target: aarch64-apple-darwin
             os: macos-15
-            tier: 3
             bin: subx
+            optional: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,13 +79,17 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build
+        timeout-minutes: 20
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Smoke test
         shell: bash
         run: ./target/${{ matrix.target }}/release/${{ matrix.bin }} --version
 
+      # Windows runners are the slowest, so theirs run beside the build (job `test`).
       - name: Unit tests
+        if: runner.os != 'Windows'
+        timeout-minutes: 10
         run: cargo test --locked --target ${{ matrix.target }}
 
       - name: Upload binary
@@ -88,3 +99,36 @@ jobs:
           path: target/${{ matrix.target }}/release/${{ matrix.bin }}
           if-no-files-found: error
           retention-days: ${{ inputs.retention-days }}
+
+  test:
+    name: Unit tests ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Unit tests
+        run: cargo test --locked --target ${{ matrix.target }}

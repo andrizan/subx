@@ -2,12 +2,15 @@ name: CI
 
 # Every push and PR: gates (fmt, clippy, test), MSRV, supply-chain checks,
 # workflow lint, release builds for every supported target (kept 7 days as
-# artifacts) and the ffmpeg-backed end-to-end tests. Binaries are only
-# published by release.yml on v* tags.
+# artifacts) and the ffmpeg-backed end-to-end tests. All jobs start at once, so
+# a run takes as long as its slowest job. Binaries are only published by
+# release.yml on v* tags. Changes to the manual alone have nothing to build.
 on:
   push:
     branches: [main]
+    paths-ignore: ["docs/**", "*.md"]
   pull_request:
+    paths-ignore: ["docs/**", "*.md"]
   workflow_dispatch:
 
 permissions:
@@ -20,6 +23,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Nobody attaches a debugger here: test builds link faster, caches shrink.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   check:
@@ -87,14 +92,12 @@ jobs:
 
   build:
     name: Build
-    needs: check
     uses: ./.github/workflows/build.yml
     with:
       retention-days: 7
 
   e2e:
     name: e2e (${{ matrix.os }})
-    needs: check
     timeout-minutes: 40
     strategy:
       fail-fast: false

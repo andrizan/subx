@@ -253,9 +253,13 @@ async fn install(
             )
         })?;
     let name = asset_name(release.version(), target, kind);
-    let asset = release
-        .asset(&name)
-        .with_context(|| format!("release {} has no asset {name}", release.tag_name))?;
+    let asset = release.asset(&name).with_context(|| {
+        format!(
+            "release {} has no {name}: the build for this platform failed; \
+                 wait for the next release or build from source",
+            release.tag_name
+        )
+    })?;
 
     std::fs::create_dir_all(staging).with_context(|| {
         format!(

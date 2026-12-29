@@ -3,7 +3,8 @@ name: Release
 # Runs only on version tags (v*). The tag must match Cargo.toml, then the
 # shared build matrix (build.yml) produces one binary per supported target,
 # which is packaged with docs and config examples, checksummed and published
-# together with a git-cliff changelog.
+# together with a git-cliff changelog. macOS is optional: its archive is added
+# when that build succeeded, and the release goes out without it otherwise.
 on:
   push:
     tags:
@@ -80,6 +81,9 @@ jobs:
                 ;;
             esac
           done
+          if ! compgen -G "dist/*apple-darwin*" > /dev/null; then
+            echo "::warning::the macOS build failed; this release has no macOS archive"
+          fi
           (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
 
       - name: Changelog (git-cliff)
@@ -95,7 +99,7 @@ jobs:
       # latest release, so `subx self-update` (releases/latest) skips it unless
       # asked for with --to, and the aur job below skips it too.
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           body_path: RELEASE_NOTES.md
           files: dist/*
