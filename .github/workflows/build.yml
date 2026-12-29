@@ -1,18 +1,13 @@
 name: Build
 
-# Reusable release-build matrix shared by ci.yml (PR artifacts) and
-# release.yml (published archives), so the two can never drift apart.
+# Release-build matrix of ci.yml. The same binaries are the artifacts of a PR and,
+# for a new version on main, the published release.
 # Tiers follow docs/DESIGN.md "Supported platforms and releases".
 #
 # An `optional` target is a bonus: when it fails, the run still passes and the
 # release goes out without it. Its binary is uploaded only after its tests pass.
 on:
   workflow_call:
-    inputs:
-      retention-days:
-        description: How many days to keep the per-target binaries
-        type: number
-        default: 7
 
 permissions:
   contents: read
@@ -98,7 +93,7 @@ jobs:
           name: subx-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/${{ matrix.bin }}
           if-no-files-found: error
-          retention-days: ${{ inputs.retention-days }}
+          retention-days: 7
 
   test:
     name: Unit tests ${{ matrix.target }}

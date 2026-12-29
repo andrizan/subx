@@ -1,52 +1,54 @@
 name: Release
 
-# Runs only on version tags (v*). The tag must match Cargo.toml, then the
-# shared build matrix (build.yml) produces one binary per supported target,
-# which is packaged with docs and config examples, checksummed and published
-# together with a git-cliff changelog. macOS is optional: its archive is added
-# when that build succeeded, and the release goes out without it otherwise.
+# The last job of ci.yml on main. It does nothing unless the version in
+# Cargo.toml has no tag yet; then the binaries that run just built and tested are
+# packaged with docs and config examples, checksummed and published together with
+# a git-cliff changelog. The tag is created with the release, as the last step, so
+# a failure before that leaves nothing behind: fix it and push again. macOS is
+# optional: its archive is added when that build succeeded, and the release goes
+# out without it otherwise.
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_call:
+    secrets:
+      AUR_SSH_PRIVATE_KEY:
+        description: Key of the AUR account that maintains subx-bin
+        required: false
 
 permissions:
   contents: read
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  guard:
-    name: Tag matches Cargo.toml
+  version:
+    name: New version?
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      new: ${{ steps.version.outputs.new }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: |
-          crate="$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')"
-          tag="${GITHUB_REF_NAME#v}"
-          if [ "$crate" != "$tag" ]; then
-            echo "::error::tag v$tag does not match Cargo.toml version $crate"
-            exit 1
-          fi
-
-  build:
-    name: Build
-    needs: guard
-    uses: ./.github/workflows/build.yml
-    with:
-      retention-days: 1
+      - name: Compare Cargo.toml with the published tags
+        id: version
+        run: |
+          set -euo pipefail
+          version="$(cargo metadata --format-version 1 --no-deps | jq -r '.packages[0].version')"
+          tag="$(git ls-remote --tags origin "refs/tags/v$version")"
+          if [ -n "$tag" ]; then new=false; else new=true; fi
+          echo "::notice::version $version, new: $new"
+          { echo "version=$version"; echo "new=$new"; } >> "$GITHUB_OUTPUT"
 
   release:
     name: Publish release
-    needs: build
+    needs: version
+    if: needs.version.outputs.new == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write # create the GitHub Release
+      contents: write # create the tag and the GitHub Release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Checkout (full history for git-cliff)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -62,11 +64,10 @@ jobs:
       - name: Package archives + SHA256SUMS
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
           mkdir -p dist stage
           for dir in artifacts/subx-*; do
             target="${dir#artifacts/subx-}"
-            name="subx-${version}-${target}"
+            name="subx-${VERSION}-${target}"
             mkdir -p "stage/$name"
             cp README.md LICENSE subx.toml subx.local.toml.example "stage/$name/"
             case "$target" in
@@ -91,26 +92,28 @@ jobs:
         uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
         with:
           config: cliff.toml
-          args: --latest --strip all
+          args: --unreleased --tag v${{ env.VERSION }} --strip all
         env:
           OUTPUT: RELEASE_NOTES.md
 
-      # A "-" tag (v1.4.0-rc.1) is a pre-release: GitHub never makes it the
+      # A "-" version (1.4.0-rc.1) is a pre-release: GitHub never makes it the
       # latest release, so `subx self-update` (releases/latest) skips it unless
       # asked for with --to, and the aur job below skips it too.
       - name: Create GitHub Release
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
+          tag_name: v${{ env.VERSION }}
+          target_commitish: ${{ github.sha }}
           body_path: RELEASE_NOTES.md
           files: dist/*
           fail_on_unmatched_files: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ contains(env.VERSION, '-') }}
 
   aur:
     name: Publish to AUR (subx-bin)
-    needs: release
-    # makepkg rejects a "-" in pkgver, so pre-release tags (v1.4.0-rc.1) stay off the AUR.
-    if: ${{ !contains(github.ref_name, '-') }}
+    needs: [version, release]
+    # makepkg rejects a "-" in pkgver, so pre-releases (1.4.0-rc.1) stay off the AUR.
+    if: ${{ !contains(needs.version.outputs.version, '-') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container: archlinux:base-devel
@@ -121,6 +124,7 @@ jobs:
         shell: bash
     env:
       BUILD_DIR: /home/builder/subx-bin
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - name: Tools
         run: pacman -Syu --noconfirm --needed git openssh
@@ -133,19 +137,18 @@ jobs:
       - name: Render PKGBUILD from the published release
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
           curl -fsSL -o SHA256SUMS \
-            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/SHA256SUMS"
-          sum() { awk -v f="subx-${version}-$1-unknown-linux-musl.tar.xz" '$2 == f { print $1 }' SHA256SUMS; }
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/SHA256SUMS"
+          sum() { awk -v f="subx-${VERSION}-$1-unknown-linux-musl.tar.xz" '$2 == f { print $1 }' SHA256SUMS; }
           x86_64="$(sum x86_64)"
           aarch64="$(sum aarch64)"
           if [ -z "$x86_64" ] || [ -z "$aarch64" ]; then
-            echo "::error::Linux musl archives for $version are missing from SHA256SUMS"
+            echo "::error::Linux musl archives for $VERSION are missing from SHA256SUMS"
             exit 1
           fi
           useradd -m builder
           install -d -o builder "$BUILD_DIR"
-          sed -e "s/^pkgver=.*/pkgver=${version}/" \
+          sed -e "s/^pkgver=.*/pkgver=${VERSION}/" \
               -e "s/^pkgrel=.*/pkgrel=1/" \
               -e "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${x86_64}')/" \
               -e "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${aarch64}')/" \
@@ -168,7 +171,6 @@ jobs:
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
           if [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
             echo "::error::secret AUR_SSH_PRIVATE_KEY is not set"
             exit 1
@@ -187,8 +189,8 @@ jobs:
           cd aur
           git add PKGBUILD .SRCINFO
           if git diff --cached --quiet; then
-            echo "subx-bin is already at $version on the AUR"
+            echo "subx-bin is already at $VERSION on the AUR"
             exit 0
           fi
-          git -c user.name=andrizan -c user.email=me@andrizan.com commit -m "Update to $version"
+          git -c user.name=andrizan -c user.email=me@andrizan.com commit -m "Update to $VERSION"
           git push origin HEAD:master

@@ -1,7 +1,7 @@
 # Maintainer: andrizan <me@andrizan.com>
 #
 # Source of truth: pkg/aur/PKGBUILD in https://github.com/andrizan/subx.
-# release.yml sets pkgver and the checksums from every v* tag and pushes the
+# release.yml sets pkgver and the checksums for every release and pushes the
 # result to the AUR, so edit it in the repo, not on the AUR.
 
 pkgname=subx-bin

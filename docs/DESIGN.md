@@ -366,6 +366,7 @@ a run takes as long as its slowest job; changes to `docs/` or the top-level
 - `actionlint`: lints the workflows themselves.
 - `build` (matrix over all tiers): release build per target, uploaded as a 7-day artifact so every PR yields testable binaries. Unit tests run before the upload on Linux and macOS, and in a job of their own on the slower Windows runners.
 - `e2e` (ubuntu + windows): installs ffmpeg (apt / choco), runs `cargo test -- --ignored` with `GITHUB_TOKEN` set, which the release lookup test sends so it is not refused (HTTP 403) by the unauthenticated per-IP API limit of shared runners.
+- `release` (`main` only, after every job above passed): calls `release.yml`.
 
 `security.yml` (pushes to `main`, PRs that change `Cargo.lock`, weekly cron):
 `aquasecurity/trivy-action` filesystem scan — Cargo.lock vulnerabilities and
@@ -380,21 +381,21 @@ with `actions/jekyll-build-pages` and deploys it to GitHub Pages
 **GitHub Actions**; the branch-based builder only ever ran once, so the manual
 silently stopped updating after the first publish.
 
-`release.yml` (tags `v*`; `permissions: contents: read`, `contents: write` on the publishing job only):
+`release.yml` (called by `ci.yml`; `permissions: contents: read`, `contents: write` on the publishing job only). Raising `version` in `Cargo.toml` is what triggers a release; tags are not pushed by hand:
 
-1. Guard: the tag must equal `Cargo.toml` `version`, otherwise fail before building.
-2. Build matrix identical to `ci.yml` (shared through a reusable `workflow_call` job so the two files cannot drift).
+1. Version check: stop here, successfully, when the version in `Cargo.toml` already has a tag. Runs on `main` never overlap, so one version cannot be released twice.
+2. Download the binaries that this very run built and tested; nothing is built again.
 3. Package per target: `subx-<version>-<target>.zip` on Windows, `.tar.xz` elsewhere, containing the binary, `README.md`, `LICENSE`, `subx.toml`, `subx.local.toml.example`. A missing macOS binary is only a warning.
 4. `SHA256SUMS` over every archive; changelog from `cliff.toml` via `orhun/git-cliff-action` (replaces the current `docker run`).
-5. `softprops/action-gh-release` with `fail_on_unmatched_files: true`; a tag with a `-` (`v1.4.0-rc.1`) is published as a pre-release, so it never becomes the latest release that `subx self-update` installs (it can still be installed with `--to`).
-6. `aur` (stable tags only — a `-` in the tag is invalid in `pkgver`): in an `archlinux:base-devel` container, render `pkg/aur/PKGBUILD` (`subx-bin`, repackaging the two Linux musl archives) with the tag's version and the published `SHA256SUMS`, build it with `makepkg` and smoke-test the binary, generate `.SRCINFO`, then push both to `ssh://aur@aur.archlinux.org/subx-bin.git`. Needs the repo secret `AUR_SSH_PRIVATE_KEY` (a key registered on the maintainer's AUR account); the AUR host key is pinned in the workflow. A failure here leaves the GitHub Release intact and can be re-run on its own.
+5. `softprops/action-gh-release` with `fail_on_unmatched_files: true` creates the tag `v<version>` on the tested commit together with the release, so a failure before this step leaves no tag; a version with a `-` (`1.4.0-rc.1`) is published as a pre-release, so it never becomes the latest release that `subx self-update` installs (it can still be installed with `--to`).
+6. `aur` (stable versions only — a `-` is invalid in `pkgver`): in an `archlinux:base-devel` container, render `pkg/aur/PKGBUILD` (`subx-bin`, repackaging the two Linux musl archives) with the version and the published `SHA256SUMS`, build it with `makepkg` and smoke-test the binary, generate `.SRCINFO`, then push both to `ssh://aur@aur.archlinux.org/subx-bin.git`. Needs the repo secret `AUR_SSH_PRIVATE_KEY` (a key registered on the maintainer's AUR account); the AUR host key is pinned in the workflow. A failure here leaves the GitHub Release intact; use "Re-run failed jobs" (re-running everything finds the tag and stops at step 1).
 
 Actions are pinned to full commit SHAs with the version in a comment, refreshed
 by Dependabot (`github-actions` and `cargo` ecosystems, weekly; all action
 updates come as one grouped PR, cargo minor and patch updates as another).
-Versions current on 2026-12-12: `actions/checkout` v7.0.1,
+Versions current on 2026-12-29: `actions/checkout` v7.0.1,
 `actions/upload-artifact` v7.0.2, `actions/download-artifact` v8.0.2,
-`Swatinem/rust-cache` v2.9.3, `softprops/action-gh-release` v3.0.5,
+`Swatinem/rust-cache` v2.9.3, `softprops/action-gh-release` v3.1.1,
 `orhun/git-cliff-action` v4.9.1, `EmbarkStudios/cargo-deny-action` v2.1.5,
 `aquasecurity/trivy-action` v0.36.0, `rhysd/actionlint` v1.7.12.
 `dtolnay/rust-toolchain` publishes no versioned releases: it is pinned to a

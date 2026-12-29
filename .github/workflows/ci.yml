@@ -3,8 +3,9 @@ name: CI
 # Every push and PR: gates (fmt, clippy, test), MSRV, supply-chain checks,
 # workflow lint, release builds for every supported target (kept 7 days as
 # artifacts) and the ffmpeg-backed end-to-end tests. All jobs start at once, so
-# a run takes as long as its slowest job. Binaries are only published by
-# release.yml on v* tags. Changes to the manual alone have nothing to build.
+# a run takes as long as its slowest job. On main, a version in Cargo.toml that
+# has no tag yet is then released with the binaries of this run (release.yml).
+# Changes to the manual alone have nothing to build.
 on:
   push:
     branches: [main]
@@ -16,7 +17,8 @@ on:
 permissions:
   contents: read
 
-# A new push to a PR supersedes its running checks; runs on main always finish.
+# A new push to a PR supersedes its running checks. Runs on main always finish and
+# never overlap, so one version cannot be released twice.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -93,8 +95,6 @@ jobs:
   build:
     name: Build
     uses: ./.github/workflows/build.yml
-    with:
-      retention-days: 7
 
   e2e:
     name: e2e (${{ matrix.os }})
@@ -131,3 +131,15 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: cargo test --locked -- --ignored
+
+  # Raising the version in Cargo.toml is all it takes to publish: there is no tag
+  # to push. A failure of the optional macOS build does not count.
+  release:
+    name: Release
+    needs: [check, msrv, deny, actionlint, build, e2e]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write # used by its publishing job only
+    secrets:
+      AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
