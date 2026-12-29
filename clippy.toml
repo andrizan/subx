@@ -1,0 +1,7 @@
+# reqwest has no TLS provider of its own here (see Cargo.toml): these panic at
+# run time unless common::http::client() ran first.
+disallowed-methods = [
+    { path = "reqwest::Client::new", replacement = "crate::common::http::client" },
+    { path = "reqwest::Client::builder", replacement = "crate::common::http::client" },
+    { path = "reqwest::ClientBuilder::new", replacement = "crate::common::http::client" },
+]

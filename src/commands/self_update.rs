@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use clap::Args;
 use serde::Deserialize;
 
+use crate::common::http;
 use crate::common::tools::{self, Archive};
 
 /// GitHub repository whose Releases carry the prebuilt archives.
@@ -297,7 +298,7 @@ async fn install(
 
 pub async fn run(args: SelfUpdateArgs) -> Result<()> {
     let current = Version::parse(CURRENT).context("this build has an unreadable version")?;
-    let api = reqwest::Client::builder()
+    let api = http::client()
         .user_agent(concat!("subx/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(30))
@@ -338,7 +339,7 @@ pub async fn run(args: SelfUpdateArgs) -> Result<()> {
     let _ = std::fs::remove_dir_all(&staging);
 
     // Downloads get their own client: a whole-request timeout would cut slow links.
-    let downloader = reqwest::Client::builder()
+    let downloader = http::client()
         .user_agent(concat!("subx/", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))
@@ -515,7 +516,7 @@ mod tests {
             value.set_sensitive(true);
             headers.insert(reqwest::header::AUTHORIZATION, value);
         }
-        let api = reqwest::Client::builder()
+        let api = http::client()
             .user_agent("subx-test")
             .default_headers(headers)
             .timeout(Duration::from_secs(30))

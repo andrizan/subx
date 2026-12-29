@@ -658,7 +658,7 @@ pub async fn install(tool: Tool, root: &Path, verify: bool) -> Result<Found> {
     if let Some(note) = source.note {
         println!("  note: {note}");
     }
-    let client = reqwest::Client::builder()
+    let client = crate::common::http::client()
         .user_agent(concat!("subx/", env!("CARGO_PKG_VERSION")))
         .build()?;
     let digest = download(&client, &source.url, &staging).await?;

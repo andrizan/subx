@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::Args;
 use regex::Regex;
-use reqwest::Client;
 
+use crate::common::http;
 use crate::subs::{Event, batch};
 use crate::translate::{LangPair, Translator, cache, prompt, segment};
 use crate::translate::{ai, libre};
@@ -252,7 +252,7 @@ pub async fn run(args: TranslateArgs) -> Result<()> {
         cache::Cache::load(cache_path)
     };
 
-    let client = Client::new();
+    let client = http::client().build()?;
     let mut total = TranslateStats::default();
     match args.engine.as_str() {
         "libre" => {

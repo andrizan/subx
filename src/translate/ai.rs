@@ -218,6 +218,7 @@ impl Translator for AiTranslator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::http;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn headers_end(data: &[u8]) -> Option<usize> {
@@ -327,8 +328,13 @@ mod tests {
     #[tokio::test]
     async fn translates_batches_with_context() {
         let server = echo_chat_server(2).await;
-        let t =
-            AiTranslator::new(Client::new(), server, "m".into(), Some("k".into())).with_batch(2, 1);
+        let t = AiTranslator::new(
+            http::client().build().unwrap(),
+            server,
+            "m".into(),
+            Some("k".into()),
+        )
+        .with_batch(2, 1);
         let pair = LangPair {
             from: "en".into(),
             to: "id".into(),

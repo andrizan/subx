@@ -95,6 +95,7 @@ impl Translator for LibreTranslator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::http;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     fn headers_end(data: &[u8]) -> Option<usize> {
@@ -175,7 +176,7 @@ mod tests {
     #[tokio::test]
     async fn translates_in_order() {
         let server = echo_q_server(2).await;
-        let t = LibreTranslator::new(Client::new(), server, None);
+        let t = LibreTranslator::new(http::client().build().unwrap(), server, None);
         let pair = LangPair {
             from: "en".into(),
             to: "id".into(),
