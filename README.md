@@ -88,9 +88,9 @@ Conventions: [`AGENTS.md`](AGENTS.md); architecture and roadmap:
 [`docs/DESIGN.md`](docs/DESIGN.md). Every PR builds release binaries for all
 supported targets (7-day artifacts). To release, raise `version` in `Cargo.toml`
 on `main`: once CI is green, that run tags the commit and publishes archives for
-Windows x64/arm64, Linux x64/arm64 (static musl) and, when its build succeeds,
-macOS on Apple Silicon, plus `SHA256SUMS` and a changelog, then updates the
-`subx-bin` AUR package.
+Windows x64/arm64 and Linux x64/arm64 (static musl), plus `SHA256SUMS` and a
+changelog, then updates the `subx-bin` AUR package. macOS on Apple Silicon is
+added to the release when its build succeeds; nothing waits for it.
 
 ## License
 

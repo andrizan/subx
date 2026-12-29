@@ -564,8 +564,8 @@ update. The folder holding `subx` must be writable.
   the checksum.
 
 Prebuilt targets: Windows x64/arm64, Linux x64/arm64, and macOS on Apple Silicon.
-macOS is optional: a release whose macOS build failed has no archive for it, and
-`self-update` says so and changes nothing. A copy installed with `cargo install`
+macOS is optional: its archive can follow a little after the release, or be missing
+when that build failed; `self-update` then says so and changes nothing. A copy installed with `cargo install`
 is replaced by the prebuilt one, so `cargo install --list` stops matching it.
 
 ## Configuration

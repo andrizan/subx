@@ -255,8 +255,8 @@ async fn install(
     let name = asset_name(release.version(), target, kind);
     let asset = release.asset(&name).with_context(|| {
         format!(
-            "release {} has no {name}: the build for this platform failed; \
-                 wait for the next release or build from source",
+            "release {} has no {name}: the build for this platform is not done or failed; \
+                 try again later or build from source",
             release.tag_name
         )
     })?;

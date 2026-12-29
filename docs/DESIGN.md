@@ -343,7 +343,7 @@ shipped with it (see the official-only policy above).
 | 1 | `x86_64-pc-windows-msvc` | `windows-latest` | everything, including the StaxRip engine, VapourSynth and qaac paths; unit + e2e tests in CI |
 | 2 | `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | `ubuntu-latest`, `ubuntu-24.04-arm` | all subtitle commands; native encode with tools from `PATH` or `tools install ffmpeg`; unit + e2e tests (ffmpeg from apt) |
 | 3 | `aarch64-pc-windows-msvc` | `windows-11-arm` | built, `subx --version` smoke test and unit tests only |
-| optional | `aarch64-apple-darwin` (no Intel build) | `macos-15` | as tier 3, but a failed or stuck build neither fails CI nor holds up a release, which then goes out without a macOS archive |
+| optional | `aarch64-apple-darwin` (no Intel build) | `macos-15` | as tier 3, but nothing waits for it: the release goes out without it, and the archive is added when the build succeeds; a failure does not fail CI |
 
 musl targets give static binaries that run on any glibc; `reqwest` already uses
 `rustls`, so no OpenSSL is involved. Its crypto provider is `ring`, installed by
@@ -364,9 +364,11 @@ a run takes as long as its slowest job; changes to `docs/` or the top-level
 - `msrv` (ubuntu): `cargo check` on the toolchain named by `rust-version`.
 - `deny` (ubuntu): `EmbarkStudios/cargo-deny-action` — advisories, licenses, duplicate crates; justified by the download code in `tools.rs`.
 - `actionlint`: lints the workflows themselves.
-- `build` (matrix over all tiers): release build per target, uploaded as a 7-day artifact so every PR yields testable binaries. Unit tests run before the upload on Linux and macOS, and in a job of their own on the slower Windows runners.
+- `build` (matrix over all tiers): release build per target, uploaded as a 7-day artifact so every PR yields testable binaries. Unit tests run before the upload on Linux, and in a job of their own on the slower Windows runners.
+- `macos` (optional): the same for Apple Silicon, with `continue-on-error`; uploads its binary only when its tests passed.
 - `e2e` (ubuntu + windows): installs ffmpeg (apt / choco), runs `cargo test -- --ignored` with `GITHUB_TOKEN` set, which the release lookup test sends so it is not refused (HTTP 403) by the unauthenticated per-IP API limit of shared runners.
-- `release` (`main` only, after every job above passed): calls `release.yml`.
+- `release` (`main` only, after every job above except `macos` passed): calls `release.yml`.
+- `release-macos`: after `release` and `macos`, adds the macOS archive and its checksum to the new release, unless it was ready in time to be in it from the start.
 
 `security.yml` (pushes to `main`, PRs that change `Cargo.lock`, weekly cron):
 `aquasecurity/trivy-action` filesystem scan — Cargo.lock vulnerabilities and
@@ -385,7 +387,7 @@ silently stopped updating after the first publish.
 
 1. Version check: stop here, successfully, when the version in `Cargo.toml` already has a tag. Runs on `main` never overlap, so one version cannot be released twice.
 2. Download the binaries that this very run built and tested; nothing is built again.
-3. Package per target: `subx-<version>-<target>.zip` on Windows, `.tar.xz` elsewhere, containing the binary, `README.md`, `LICENSE`, `subx.toml`, `subx.local.toml.example`. A missing macOS binary is only a warning.
+3. Package per target: `subx-<version>-<target>.zip` on Windows, `.tar.xz` elsewhere, containing the binary, `README.md`, `LICENSE`, `subx.toml`, `subx.local.toml.example`. macOS is included if it is ready by then.
 4. `SHA256SUMS` over every archive; changelog from `cliff.toml` via `orhun/git-cliff-action` (replaces the current `docker run`).
 5. `softprops/action-gh-release` with `fail_on_unmatched_files: true` creates the tag `v<version>` on the tested commit together with the release, so a failure before this step leaves no tag; a version with a `-` (`1.4.0-rc.1`) is published as a pre-release, so it never becomes the latest release that `subx self-update` installs (it can still be installed with `--to`).
 6. `aur` (stable versions only — a `-` is invalid in `pkgver`): in an `archlinux:base-devel` container, render `pkg/aur/PKGBUILD` (`subx-bin`, repackaging the two Linux musl archives) with the version and the published `SHA256SUMS`, build it with `makepkg` and smoke-test the binary, generate `.SRCINFO`, then push both to `ssh://aur@aur.archlinux.org/subx-bin.git`. Needs the repo secret `AUR_SSH_PRIVATE_KEY` (a key registered on the maintainer's AUR account); the AUR host key is pinned in the workflow. A failure here leaves the GitHub Release intact; use "Re-run failed jobs" (re-running everything finds the tag and stops at step 1).

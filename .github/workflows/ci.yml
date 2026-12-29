@@ -132,8 +132,38 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: cargo test --locked -- --ignored
 
+  # A bonus: nothing waits for it, and its failure does not fail the run. The
+  # binary is uploaded only after its tests pass.
+  macos:
+    name: aarch64-apple-darwin (optional)
+    runs-on: macos-15
+    continue-on-error: true
+    timeout-minutes: 30
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-12-10
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo build --release --locked
+      - run: ./target/release/subx --version
+      - run: cargo test --locked
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: subx-aarch64-apple-darwin
+          path: target/release/subx
+          if-no-files-found: error
+          retention-days: 7
+
   # Raising the version in Cargo.toml is all it takes to publish: there is no tag
-  # to push. A failure of the optional macOS build does not count.
+  # to push. macOS is left out of `needs` on purpose.
   release:
     name: Release
     needs: [check, msrv, deny, actionlint, build, e2e]
@@ -143,3 +173,43 @@ jobs:
       contents: write # used by its publishing job only
     secrets:
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+
+  # Waits for all of `release`, so the AUR job never reads SHA256SUMS while it is
+  # being replaced here.
+  release-macos:
+    name: Add macOS to the release
+    needs: [release, macos]
+    if: ${{ !cancelled() && needs.release.outputs.new == 'true' && needs.macos.outputs.artifact != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # add files to the GitHub Release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: subx-aarch64-apple-darwin
+          path: macos
+      - name: Add the archive and its checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -euo pipefail
+          name="subx-${VERSION}-aarch64-apple-darwin"
+          gh release download "v$VERSION" --pattern SHA256SUMS
+          if grep -qF " $name.tar.xz" SHA256SUMS; then
+            echo "::notice::the release already has macOS"
+            exit 0
+          fi
+          mkdir -p "stage/$name"
+          cp README.md LICENSE subx.toml subx.local.toml.example macos/subx "stage/$name/"
+          chmod +x "stage/$name/subx"
+          tar -C stage -cJf "$name.tar.xz" "$name"
+          sha256sum -- "$name.tar.xz" >> SHA256SUMS
+          # The checksums go last: they mark the archive as complete.
+          gh release upload "v$VERSION" "$name.tar.xz" --clobber
+          gh release upload "v$VERSION" SHA256SUMS --clobber

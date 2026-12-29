@@ -1,11 +1,9 @@
 name: Build
 
-# Release-build matrix of ci.yml. The same binaries are the artifacts of a PR and,
-# for a new version on main, the published release.
+# Release-build matrix of ci.yml: the targets every release must have (macOS is a
+# job of its own there). The same binaries are the artifacts of a PR and, for a
+# new version on main, the published release.
 # Tiers follow docs/DESIGN.md "Supported platforms and releases".
-#
-# An `optional` target is a bonus: when it fails, the run still passes and the
-# release goes out without it. Its binary is uploaded only after its tests pass.
 on:
   workflow_call:
 
@@ -18,13 +16,9 @@ env:
 
 jobs:
   build:
-    name: ${{ matrix.target }} (${{ matrix.optional && 'optional' || format('tier {0}', matrix.tier) }})
+    name: ${{ matrix.target }} (tier ${{ matrix.tier }})
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.optional || false }}
-    # Only a backstop: a job that runs into it counts as cancelled, which would
-    # block the release even for an optional target. The slow steps have their own
-    # limits, and a step that runs out of time is an ordinary failure.
-    timeout-minutes: 60
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -45,10 +39,6 @@ jobs:
             os: windows-11-arm
             tier: 3
             bin: subx.exe
-          - target: aarch64-apple-darwin
-            os: macos-15
-            bin: subx
-            optional: true
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -74,7 +64,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build
-        timeout-minutes: 20
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Smoke test
@@ -84,7 +73,6 @@ jobs:
       # Windows runners are the slowest, so theirs run beside the build (job `test`).
       - name: Unit tests
         if: runner.os != 'Windows'
-        timeout-minutes: 10
         run: cargo test --locked --target ${{ matrix.target }}
 
       - name: Upload binary

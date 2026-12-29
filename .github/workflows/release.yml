@@ -4,11 +4,18 @@ name: Release
 # Cargo.toml has no tag yet; then the binaries that run just built and tested are
 # packaged with docs and config examples, checksummed and published together with
 # a git-cliff changelog. The tag is created with the release, as the last step, so
-# a failure before that leaves nothing behind: fix it and push again. macOS is
-# optional: its archive is added when that build succeeded, and the release goes
-# out without it otherwise.
+# a failure before that leaves nothing behind: fix it and push again. Nothing here
+# waits for macOS: its archive is included when it happens to be ready, and
+# otherwise ci.yml adds it afterwards (job `release-macos`).
 on:
   workflow_call:
+    outputs:
+      version:
+        description: Version in Cargo.toml
+        value: ${{ jobs.version.outputs.version }}
+      new:
+        description: "'true' when this run released that version"
+        value: ${{ jobs.version.outputs.new }}
     secrets:
       AUR_SSH_PRIVATE_KEY:
         description: Key of the AUR account that maintains subx-bin
@@ -83,7 +90,7 @@ jobs:
             esac
           done
           if ! compgen -G "dist/*apple-darwin*" > /dev/null; then
-            echo "::warning::the macOS build failed; this release has no macOS archive"
+            echo "::notice::macOS is not ready; it is added to this release if its build succeeds"
           fi
           (cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
 
